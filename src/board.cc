@@ -1,7 +1,9 @@
 #include "board.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -11,6 +13,58 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace {
+
+struct ZobristKeys {
+    std::array<std::array<std::array<std::uint64_t, 64>, 6>, 2> piece{};
+    std::array<std::uint64_t, 16> castling{};
+    std::array<std::uint64_t, 8> ep_file{};
+    std::uint64_t side_to_move = 0;
+
+    static constexpr std::uint64_t SplitMix64(std::uint64_t& state) {
+        state += 0x9E3779B97F4A7C15ULL;
+        std::uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+
+    constexpr ZobristKeys() {
+        std::uint64_t seed = 0x123456789ABCDEF0ULL;
+        for (auto& color_arr : piece) {
+            for (auto& type_arr : color_arr) {
+                for (auto& sq : type_arr) {
+                    sq = SplitMix64(seed);
+                }
+            }
+        }
+        for (auto& k : castling) {
+            k = SplitMix64(seed);
+        }
+        for (auto& k : ep_file) {
+            k = SplitMix64(seed);
+        }
+        side_to_move = SplitMix64(seed);
+    }
+};
+
+constexpr ZobristKeys kZobrist{};
+
+int PieceTypeIndex(PieceType type) {
+    switch (type) {
+        case PieceType::Pawn: return 0;
+        case PieceType::Knight: return 1;
+        case PieceType::Bishop: return 2;
+        case PieceType::Rook: return 3;
+        case PieceType::Queen: return 4;
+        case PieceType::King: return 5;
+        case PieceType::None: return -1;
+    }
+    return -1;
+}
+
+}  // namespace
 
 
 Piece Board::CharToPiece(char c) {
@@ -345,6 +399,64 @@ bool Board::HasValidBoardState() const {
     return true;
 }
 
+std::uint64_t Board::ComputeHash() const {
+    if (!HasValidBoardState()) {
+        return 0;
+    }
+    std::uint64_t hash = 0;
+    for (unsigned int r = 1; r <= 8; ++r) {
+        for (unsigned int f = 1; f <= 8; ++f) {
+            Piece p = squares_[r - 1][f - 1].GetPiece();
+            if (p.isEmpty() || (p.color != Color::White && p.color != Color::Black)) {
+                continue;
+            }
+            int color_idx = (p.color == Color::White) ? 0 : 1;
+            int type_idx = PieceTypeIndex(p.type);
+            if (type_idx >= 0) {
+                unsigned int sq_idx = (r - 1) * 8 + (f - 1);
+                hash ^= kZobrist.piece[color_idx][type_idx][sq_idx];
+            }
+        }
+    }
+
+    if (to_move_ == Color::Black) {
+        hash ^= kZobrist.side_to_move;
+    }
+
+    unsigned int castling_mask = 0;
+    if (castling_rights_[0]) castling_mask |= 1U;
+    if (castling_rights_[1]) castling_mask |= 2U;
+    if (castling_rights_[2]) castling_mask |= 4U;
+    if (castling_rights_[3]) castling_mask |= 8U;
+    hash ^= kZobrist.castling[castling_mask];
+
+    if (en_passant_target_.has_value()) {
+        unsigned int ep_rank = en_passant_target_->first;
+        unsigned int ep_file = en_passant_target_->second;
+        int src_rank = (to_move_ == Color::White)
+                           ? static_cast<int>(ep_rank) - 1
+                           : static_cast<int>(ep_rank) + 1;
+        if (src_rank >= 1 && src_rank <= 8) {
+            for (int df : {-1, 1}) {
+                int src_file = static_cast<int>(ep_file) + df;
+                if (src_file >= 1 && src_file <= 8) {
+                    Piece p = squares_[src_rank - 1][src_file - 1].GetPiece();
+                    if (p.color == to_move_ && p.type == PieceType::Pawn &&
+                        IsValidEnPassantCapture(static_cast<unsigned int>(src_rank), ep_rank, ep_file) &&
+                        TryBuildNextBoard(static_cast<unsigned int>(src_rank),
+                                          static_cast<unsigned int>(src_file),
+                                          ep_rank, ep_file, std::nullopt, true, false).has_value()) {
+                        hash ^= kZobrist.ep_file[ep_file - 1];
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return hash;
+}
+
 bool Board::CanCastle(bool kingside) const {
     unsigned int home_rank = (to_move_ == Color::White) ? 1 : 8;
     unsigned int to_file = kingside ? 7 : 3;
@@ -560,6 +672,7 @@ bool Board::MakeMove(const std::string& move_string) {
     }
 
     squares_ = std::move(*next_squares);
+    std::array<bool, 4> prev_castling = castling_rights_;
     UpdateCastlingRights(from_rank, from_file, to_rank, to_file, moving.type);
 
     if (is_double_pawn_push) {
@@ -580,6 +693,11 @@ bool Board::MakeMove(const std::string& move_string) {
     }
 
     to_move_ = (to_move_ == Color::White) ? Color::Black : Color::White;
+
+    if (moving.type == PieceType::Pawn || is_capture || castling_rights_ != prev_castling) {
+        position_history_.clear();
+    }
+    position_history_.push_back(ComputeHash());
     return true;
 }
 
@@ -671,6 +789,8 @@ void Board::SetBoard(const std::string& fen) {
     en_passant_target_ = new_en_passant;
     halfmove_clock_ = new_halfmove;
     fullmove_number_ = new_fullmove;
+    position_history_.clear();
+    position_history_.push_back(ComputeHash());
 }
 
 void Board::PrintBoard() const {
@@ -988,5 +1108,129 @@ bool Board::IsValidPosition() const {
     }
 
     return true;
+}
+
+bool Board::IsInCheck() const {
+    if (!HasValidBoardState()) {
+        return false;
+    }
+    return IsInCheck(squares_, to_move_);
+}
+
+bool Board::IsCheckmate() const {
+    if (!HasValidBoardState()) {
+        return false;
+    }
+    return IsInCheck() && GenerateLegalMoves().empty();
+}
+
+bool Board::IsStalemate() const {
+    if (!HasValidBoardState()) {
+        return false;
+    }
+    return !IsInCheck() && GenerateLegalMoves().empty();
+}
+
+bool Board::IsFiftyMoveDraw() const {
+    return halfmove_clock_ >= 100;
+}
+
+bool Board::IsThreefoldRepetition() const {
+    if (position_history_.empty()) {
+        return false;
+    }
+    std::uint64_t current_hash = position_history_.back();
+    return std::count(position_history_.begin(), position_history_.end(), current_hash) >= 3;
+}
+
+bool Board::IsInsufficientMaterial() const {
+    if (!HasValidBoardState()) {
+        return false;
+    }
+    int white_bishops = 0;
+    int black_bishops = 0;
+    int white_knights = 0;
+    int black_knights = 0;
+    int white_bishop_color = -1;
+    int black_bishop_color = -1;
+
+    for (unsigned int r = 1; r <= 8; ++r) {
+        for (unsigned int f = 1; f <= 8; ++f) {
+            Piece p = squares_[r - 1][f - 1].GetPiece();
+            if (p.isEmpty() || p.type == PieceType::King) {
+                continue;
+            }
+            if (p.type == PieceType::Pawn || p.type == PieceType::Rook || p.type == PieceType::Queen) {
+                return false;
+            }
+            if (p.type == PieceType::Knight) {
+                if (p.color == Color::White) {
+                    ++white_knights;
+                } else {
+                    ++black_knights;
+                }
+            } else if (p.type == PieceType::Bishop) {
+                int sq_color = static_cast<int>((r + f) % 2);
+                if (p.color == Color::White) {
+                    ++white_bishops;
+                    white_bishop_color = sq_color;
+                } else {
+                    ++black_bishops;
+                    black_bishop_color = sq_color;
+                }
+            }
+        }
+    }
+
+    int total_minors = white_bishops + black_bishops + white_knights + black_knights;
+    if (total_minors <= 1) {
+        return true;
+    }
+    if (total_minors == 2 && white_bishops == 1 && black_bishops == 1 &&
+        white_bishop_color == black_bishop_color) {
+        return true;
+    }
+    return false;
+}
+
+bool Board::IsDraw() const {
+    return IsStalemate() || IsFiftyMoveDraw() || IsThreefoldRepetition() || IsInsufficientMaterial();
+}
+
+bool Board::IsGameOver() const {
+    return IsCheckmate() || IsDraw();
+}
+
+GameResult Board::GetGameResult() const {
+    if (IsCheckmate()) {
+        return (to_move_ == Color::White) ? GameResult::BlackWin : GameResult::WhiteWin;
+    }
+    if (IsDraw()) {
+        return GameResult::Draw;
+    }
+    return GameResult::Ongoing;
+}
+
+Color Board::GetToMove() const {
+    return to_move_;
+}
+
+Piece Board::GetPieceAt(unsigned int rank, unsigned int file) const {
+    if (rank < 1 || rank > 8 || file < 1 || file > 8) {
+        throw std::invalid_argument("Rank and file must be between 1 and 8");
+    }
+    return squares_[rank - 1][file - 1].GetPiece();
+}
+
+unsigned int Board::GetHalfmoveClock() const {
+    return halfmove_clock_;
+}
+
+unsigned int Board::GetFullmoveNumber() const {
+    return fullmove_number_;
+}
+
+std::uint64_t Board::GetHash() const {
+    return position_history_.empty() ? ComputeHash() : position_history_.back();
 }
 

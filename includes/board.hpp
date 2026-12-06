@@ -4,11 +4,14 @@
 #include "square.hpp"
 
 #include <array>
+#include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
-#include <set>
+
+enum class GameResult { Ongoing, WhiteWin, BlackWin, Draw };
 
 class Board {
   public:
@@ -21,6 +24,22 @@ class Board {
     std::set<std::string> GenerateLegalMoves() const;
     bool IsValidPosition() const;
 
+    bool IsInCheck() const;
+    bool IsCheckmate() const;
+    bool IsStalemate() const;
+    bool IsFiftyMoveDraw() const;
+    bool IsThreefoldRepetition() const;
+    bool IsInsufficientMaterial() const;
+    bool IsDraw() const;
+    bool IsGameOver() const;
+    GameResult GetGameResult() const;
+
+    Color GetToMove() const;
+    Piece GetPieceAt(unsigned int rank, unsigned int file) const;
+    unsigned int GetHalfmoveClock() const;
+    unsigned int GetFullmoveNumber() const;
+    std::uint64_t GetHash() const;
+
   private:
     std::vector<std::vector<Square>> squares_;
     Color to_move_;
@@ -28,6 +47,7 @@ class Board {
     std::optional<std::pair<unsigned int, unsigned int>> en_passant_target_;
     unsigned int halfmove_clock_ = 0;
     unsigned int fullmove_number_ = 1;
+    std::vector<std::uint64_t> position_history_;
 
     static Piece CharToPiece(char c);
     static char PieceToChar(const Piece& piece);
@@ -49,6 +69,7 @@ class Board {
                                    unsigned int to_rank, unsigned int to_file,
                                    std::optional<PieceType> promo_type = std::nullopt);
     bool HasValidBoardState() const;
+    std::uint64_t ComputeHash() const;
     bool CanCastle(bool kingside) const;
     bool IsValidEnPassantCapture(unsigned int from_rank, unsigned int to_rank, unsigned int to_file) const;
     std::optional<std::vector<std::vector<Square>>> TryBuildNextBoard(
