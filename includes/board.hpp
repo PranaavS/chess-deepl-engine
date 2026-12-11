@@ -49,6 +49,20 @@ class Board {
     unsigned int fullmove_number_ = 1;
     std::vector<std::uint64_t> position_history_;
 
+    static std::uint64_t SplitMix64(std::uint64_t& state);
+
+    struct ZobristKeys {
+        std::array<std::array<std::array<std::uint64_t, 64>, 6>, 2> piece{};
+        std::array<std::uint64_t, 16> castling{};
+        std::array<std::uint64_t, 8> ep_file{};
+        std::uint64_t side_to_move = 0;
+
+        ZobristKeys();
+    };
+
+    static const ZobristKeys& GetZobristKeys();
+
+    static int PieceTypeIndex(PieceType type);
     static Piece CharToPiece(char c);
     static char PieceToChar(const Piece& piece);
     static std::optional<PieceType> ParsePromotionPiece(char c);

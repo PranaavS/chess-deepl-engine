@@ -14,44 +14,38 @@
 #include <utility>
 #include <vector>
 
-namespace {
+std::uint64_t Board::SplitMix64(std::uint64_t& state) {
+    state += 0x9E3779B97F4A7C15ULL;
+    std::uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
 
-struct ZobristKeys {
-    std::array<std::array<std::array<std::uint64_t, 64>, 6>, 2> piece{};
-    std::array<std::uint64_t, 16> castling{};
-    std::array<std::uint64_t, 8> ep_file{};
-    std::uint64_t side_to_move = 0;
-
-    static constexpr std::uint64_t SplitMix64(std::uint64_t& state) {
-        state += 0x9E3779B97F4A7C15ULL;
-        std::uint64_t z = state;
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
-        return z ^ (z >> 31);
-    }
-
-    constexpr ZobristKeys() {
-        std::uint64_t seed = 0x123456789ABCDEF0ULL;
-        for (auto& color_arr : piece) {
-            for (auto& type_arr : color_arr) {
-                for (auto& sq : type_arr) {
-                    sq = SplitMix64(seed);
-                }
+Board::ZobristKeys::ZobristKeys() {
+    std::uint64_t seed = 0x123456789ABCDEF0ULL;
+    for (auto& color_arr : piece) {
+        for (auto& type_arr : color_arr) {
+            for (auto& sq : type_arr) {
+                sq = SplitMix64(seed);
             }
         }
-        for (auto& k : castling) {
-            k = SplitMix64(seed);
-        }
-        for (auto& k : ep_file) {
-            k = SplitMix64(seed);
-        }
-        side_to_move = SplitMix64(seed);
     }
-};
+    for (auto& k : castling) {
+        k = SplitMix64(seed);
+    }
+    for (auto& k : ep_file) {
+        k = SplitMix64(seed);
+    }
+    side_to_move = SplitMix64(seed);
+}
 
-constexpr ZobristKeys kZobrist{};
+const Board::ZobristKeys& Board::GetZobristKeys() {
+    static const ZobristKeys keys{};
+    return keys;
+}
 
-int PieceTypeIndex(PieceType type) {
+int Board::PieceTypeIndex(PieceType type) {
     switch (type) {
         case PieceType::Pawn: return 0;
         case PieceType::Knight: return 1;
@@ -63,9 +57,6 @@ int PieceTypeIndex(PieceType type) {
     }
     return -1;
 }
-
-}  // namespace
-
 
 Piece Board::CharToPiece(char c) {
     Color color = std::isupper(static_cast<unsigned char>(c)) ? Color::White : Color::Black;
@@ -403,6 +394,7 @@ std::uint64_t Board::ComputeHash() const {
     if (!HasValidBoardState()) {
         return 0;
     }
+    const ZobristKeys& keys = GetZobristKeys();
     std::uint64_t hash = 0;
     for (unsigned int r = 1; r <= 8; ++r) {
         for (unsigned int f = 1; f <= 8; ++f) {
@@ -414,13 +406,13 @@ std::uint64_t Board::ComputeHash() const {
             int type_idx = PieceTypeIndex(p.type);
             if (type_idx >= 0) {
                 unsigned int sq_idx = (r - 1) * 8 + (f - 1);
-                hash ^= kZobrist.piece[color_idx][type_idx][sq_idx];
+                hash ^= keys.piece[color_idx][type_idx][sq_idx];
             }
         }
     }
 
     if (to_move_ == Color::Black) {
-        hash ^= kZobrist.side_to_move;
+        hash ^= keys.side_to_move;
     }
 
     unsigned int castling_mask = 0;
@@ -428,7 +420,7 @@ std::uint64_t Board::ComputeHash() const {
     if (castling_rights_[1]) castling_mask |= 2U;
     if (castling_rights_[2]) castling_mask |= 4U;
     if (castling_rights_[3]) castling_mask |= 8U;
-    hash ^= kZobrist.castling[castling_mask];
+    hash ^= keys.castling[castling_mask];
 
     if (en_passant_target_.has_value()) {
         unsigned int ep_rank = en_passant_target_->first;
@@ -446,7 +438,7 @@ std::uint64_t Board::ComputeHash() const {
                         TryBuildNextBoard(static_cast<unsigned int>(src_rank),
                                           static_cast<unsigned int>(src_file),
                                           ep_rank, ep_file, std::nullopt, true, false).has_value()) {
-                        hash ^= kZobrist.ep_file[ep_file - 1];
+                        hash ^= keys.ep_file[ep_file - 1];
                         break;
                     }
                 }
